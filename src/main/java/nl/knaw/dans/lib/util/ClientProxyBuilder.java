@@ -20,6 +20,7 @@ import io.dropwizard.client.JerseyClientConfiguration;
 import io.dropwizard.core.setup.Environment;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.hc.client5.http.HttpRequestRetryStrategy;
 
 import javax.ws.rs.client.Client;
 import java.lang.reflect.Field;
@@ -42,6 +43,7 @@ public class ClientProxyBuilder<A, P> {
     private URI basePath;
     private JerseyClientConfiguration httpClient;
     private Function<A, P> proxyCtor;
+    private HttpRequestRetryStrategy retryStrategy;
 
     public ClientProxyBuilder<A, P> apiClientCtor(Supplier<A> apiClientCtor) {
         this.apiClientCtor = apiClientCtor;
@@ -81,13 +83,35 @@ public class ClientProxyBuilder<A, P> {
         return this;
     }
 
+    /**
+     * Sets the retry strategy of the HTTP client, e.g., a {@link ClientRetryStrategy}. Optional; by default the strategy of Dropwizard is used, which
+     * retries I/O errors and 429 and 503 responses as often as configured in {@link JerseyClientConfiguration#getRetries()}.
+     * <p>
+     * Note that Dropwizard disables retries altogether if the configured number of retries is 0. If a retry strategy is set, {@link #build()} therefore
+     * changes a configured number of retries of 0 to 1 on the configuration; the retry strategy then determines whether a request is retried.
+     *
+     * @param retryStrategy the retry strategy
+     * @return this builder
+     */
+    public ClientProxyBuilder<A, P> retryStrategy(HttpRequestRetryStrategy retryStrategy) {
+        this.retryStrategy = retryStrategy;
+        return this;
+    }
+
     public P build() {
         Objects.requireNonNull(apiClientCtor, "apiClientCtor is required");
         Objects.requireNonNull(basePath, "basePath is required");
         Objects.requireNonNull(httpClient, "httpClient is required");
         Objects.requireNonNull(proxyCtor, "proxyCtor is required");
 
-        Client client = new JerseyClientBuilder(new Environment(getClass().getName()))
+        var clientBuilder = new JerseyClientBuilder(new Environment(getClass().getName()));
+        if (retryStrategy != null) {
+            if (httpClient.getRetries() == 0) {
+                httpClient.setRetries(1);
+            }
+            clientBuilder.using(retryStrategy);
+        }
+        Client client = clientBuilder
             .using(httpClient)
             .build(getClass().getName() + " client");
         try {
