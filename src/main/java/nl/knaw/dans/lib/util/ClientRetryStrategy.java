@@ -16,11 +16,14 @@
 package nl.knaw.dans.lib.util;
 
 import lombok.extern.slf4j.Slf4j;
+import org.apache.hc.client5.http.HttpRequestRetryStrategy;
 import org.apache.hc.client5.http.impl.DefaultHttpRequestRetryStrategy;
 import org.apache.hc.core5.http.HttpHeaders;
 import org.apache.hc.core5.http.HttpResponse;
 import org.apache.hc.core5.http.HttpStatus;
+import org.apache.hc.core5.http.Method;
 import org.apache.hc.core5.http.protocol.HttpContext;
+import org.apache.hc.core5.http.protocol.HttpCoreContext;
 import org.apache.hc.core5.util.TimeValue;
 
 import java.time.Duration;
@@ -37,13 +40,20 @@ import java.util.function.Consumer;
  *     <li>retries I/O errors (for idempotent requests) as the default strategy does, up to the given number of times;</li>
  *     <li>never retries a 429 response;</li>
  *     <li>by default ({@link #failFast(int)}) never retries a 503 response either;</li>
- *     <li>with {@link #waitIfUnavailable(int, Duration, Consumer)}, retries a 503 response that has a Retry-After header once, after the requested time,
- *     provided that this is not longer than the given maximum.</li>
+ *     <li>with {@link #waitIfUnavailable(int, Duration, Consumer)}, retries a 503 response to a GET request that has a Retry-After header once, after the
+ *     requested time, provided that this is not longer than the given maximum. Other methods are not retried, because the server may have processed part
+ *     of the request before it responded.</li>
  * </ul>
- * Use it with {@link ClientProxyBuilder#retryStrategy(org.apache.hc.client5.http.HttpRequestRetryStrategy)}.
+ * Use it with {@link ClientProxyBuilder#retryStrategy(HttpRequestRetryStrategy)}.
  */
 @Slf4j
 public class ClientRetryStrategy extends DefaultHttpRequestRetryStrategy {
+    /**
+     * Context attribute that records that the client has already waited for the service. The execution count cannot be used for this, because it also
+     * includes retries after I/O errors.
+     */
+    private static final String WAITED_ATTRIBUTE = ClientRetryStrategy.class.getName() + ".waited";
+
     private final boolean waitIfUnavailable;
     private final Duration maxWait;
     private final Consumer<Duration> onWait;
@@ -67,7 +77,8 @@ public class ClientRetryStrategy extends DefaultHttpRequestRetryStrategy {
     }
 
     /**
-     * Creates a strategy that retries I/O errors, and also retries a 503 response with a Retry-After header once, after waiting the requested time.
+     * Creates a strategy that retries I/O errors, and also retries a 503 response to a GET request with a Retry-After header once, after waiting the
+     * requested time.
      *
      * @param maxIoRetries the maximum number of retries after an I/O error
      * @param maxWait      the maximum time to wait; if the server asks for a longer wait, the response is not retried. Null for no maximum.
@@ -80,8 +91,10 @@ public class ClientRetryStrategy extends DefaultHttpRequestRetryStrategy {
 
     @Override
     public boolean retryRequest(HttpResponse response, int execCount, HttpContext context) {
-        if (!waitIfUnavailable || response.getCode() != HttpStatus.SC_SERVICE_UNAVAILABLE || execCount > 1 || !response.containsHeader(
-            HttpHeaders.RETRY_AFTER)) {
+        if (!waitIfUnavailable || response.getCode() != HttpStatus.SC_SERVICE_UNAVAILABLE || !response.containsHeader(HttpHeaders.RETRY_AFTER)) {
+            return false;
+        }
+        if (!isGet(context) || context.getAttribute(WAITED_ATTRIBUTE) != null) {
             return false;
         }
         var wait = Duration.ofMillis(super.getRetryInterval(response, execCount, context).toMilliseconds());
@@ -89,7 +102,16 @@ public class ClientRetryStrategy extends DefaultHttpRequestRetryStrategy {
             log.debug("Not retrying: the server asks to wait {}, which is longer than the maximum of {}", wait, maxWait);
             return false;
         }
+        context.setAttribute(WAITED_ATTRIBUTE, true);
         onWait.accept(wait);
         return true;
+    }
+
+    private static boolean isGet(HttpContext context) {
+        if (context == null) {
+            return false;
+        }
+        var request = HttpCoreContext.cast(context).getRequest();
+        return request != null && Method.GET.isSame(request.getMethod());
     }
 }
