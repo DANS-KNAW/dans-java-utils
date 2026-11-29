@@ -27,12 +27,12 @@ import java.time.Duration;
 import java.util.function.Consumer;
 
 /**
- * A retry strategy for HTTP clients that does not automatically retry requests that the server refused with a status code, unless explicitly asked to.
+ * A retry strategy for HTTP clients that does not automatically retry requests that the server refused with a status code, unless explicitly asked.
  * <p>
- * The default strategy of Apache HttpClient 5 (and therefore of Dropwizard clients) also retries responses with status 429 (Too Many Requests) and 503
- * (Service Unavailable), waiting as long as the Retry-After header asks. That can block a client for as long as the server is unavailable, and makes its
- * retry arrive exactly when the server becomes available again, which is undesirable if the server is unavailable to protect another system from being
- * flooded with requests. This strategy:
+ * The default strategy of Apache HttpClient 5 (and therefore of Dropwizard clients) also retries responses with status 429 (Too Many Requests) and
+ * 503 (Service Unavailable), waiting as long as the Retry-After header asks. That can block a client for as long as the server is unavailable, and
+ * makes its retry arrive exactly when the server becomes available again, which is undesirable if the server is unavailable to protect another system
+ * from being flooded with requests. This strategy:
  * <ul>
  *     <li>retries I/O errors (for idempotent requests) as the default strategy does, up to the given number of times;</li>
  *     <li>never retries a 429 response;</li>
@@ -80,7 +80,8 @@ public class ClientRetryStrategy extends DefaultHttpRequestRetryStrategy {
 
     @Override
     public boolean retryRequest(HttpResponse response, int execCount, HttpContext context) {
-        if (!waitIfUnavailable || response.getCode() != HttpStatus.SC_SERVICE_UNAVAILABLE || execCount > 1 || !response.containsHeader(HttpHeaders.RETRY_AFTER)) {
+        if (!waitIfUnavailable || response.getCode() != HttpStatus.SC_SERVICE_UNAVAILABLE || execCount > 1 || !response.containsHeader(
+            HttpHeaders.RETRY_AFTER)) {
             return false;
         }
         var wait = Duration.ofMillis(super.getRetryInterval(response, execCount, context).toMilliseconds());

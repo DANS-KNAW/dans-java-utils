@@ -60,6 +60,15 @@ public class ClientProxyBuilderRetryTest {
         }
     }
 
+    /**
+     * Starts a local HTTP server before each test and registers a status endpoint used to exercise retry behavior.
+     *
+     * The server listens on the loopback interface using an automatically assigned port. The first request to
+     * the status endpoint returns a 503 response with a Retry-After header and a "suspended" response body.
+     * Subsequent requests return a 200 response with an "ok" response body.
+     *
+     * @throws Exception if the server cannot be created, configured, or started
+     */
     @BeforeEach
     public void startServer() throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -105,7 +114,7 @@ public class ClientProxyBuilderRetryTest {
 
     @Test
     public void wait_if_unavailable_strategy_retries_after_the_requested_time() {
-        var waits = new ArrayList<Object>();
+        var waits = new ArrayList<>();
         var start = System.nanoTime();
 
         assertThat(build(2, ClientRetryStrategy.waitIfUnavailable(2, null, waits::add)).get()).isEqualTo(200);
