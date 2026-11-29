@@ -20,6 +20,7 @@ import io.dropwizard.client.JerseyClientConfiguration;
 import io.dropwizard.core.setup.Environment;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.hc.client5.http.HttpRequestRetryStrategy;
 
 import javax.ws.rs.client.Client;
 import java.lang.reflect.Field;
@@ -42,6 +43,7 @@ public class ClientProxyBuilder<A, P> {
     private URI basePath;
     private JerseyClientConfiguration httpClient;
     private Function<A, P> proxyCtor;
+    private HttpRequestRetryStrategy retryStrategy;
 
     public ClientProxyBuilder<A, P> apiClientCtor(Supplier<A> apiClientCtor) {
         this.apiClientCtor = apiClientCtor;
@@ -81,15 +83,29 @@ public class ClientProxyBuilder<A, P> {
         return this;
     }
 
+    /**
+     * Sets the retry strategy of the HTTP client, e.g., a {@link ClientRetryStrategy}. Optional; by default the strategy of Dropwizard is used, which
+     * retries I/O errors as often as configured in {@link JerseyClientConfiguration#getRetries()} (0 by default, i.e., no retries at all). If the
+     * configured timeout is at least 1 second, it also retries 429 and 503 responses that often, waiting as long as the Retry-After header asks.
+     * Requests with a body are only retried if chunked encoding is disabled.
+     * <p>
+     * If a retry strategy is set, it determines whether a request is retried, also if the configured number of retries is 0.
+     *
+     * @param retryStrategy the retry strategy
+     * @return this builder
+     */
+    public ClientProxyBuilder<A, P> retryStrategy(HttpRequestRetryStrategy retryStrategy) {
+        this.retryStrategy = retryStrategy;
+        return this;
+    }
+
     public P build() {
         Objects.requireNonNull(apiClientCtor, "apiClientCtor is required");
         Objects.requireNonNull(basePath, "basePath is required");
         Objects.requireNonNull(httpClient, "httpClient is required");
         Objects.requireNonNull(proxyCtor, "proxyCtor is required");
 
-        Client client = new JerseyClientBuilder(new Environment(getClass().getName()))
-            .using(httpClient)
-            .build(getClass().getName() + " client");
+        Client client = buildClient();
         try {
             A apiClient = apiClientCtor.get();
 
@@ -125,5 +141,22 @@ public class ClientProxyBuilder<A, P> {
             throw new RuntimeException(e);
         }
 
+    }
+
+    private Client buildClient() {
+        var clientBuilder = new JerseyClientBuilder(new Environment(getClass().getName())).using(httpClient);
+        var clientName = getClass().getName() + " client";
+        if (retryStrategy == null) {
+            return clientBuilder.build(clientName);
+        }
+        // Dropwizard ignores the retry strategy if the configured number of retries is 0, so set it to another value, but only while building the client
+        var configuredRetries = httpClient.getRetries();
+        try {
+            httpClient.setRetries(Math.max(1, configuredRetries));
+            return clientBuilder.using(retryStrategy).build(clientName);
+        }
+        finally {
+            httpClient.setRetries(configuredRetries);
+        }
     }
 }
